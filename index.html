@@ -3468,7 +3468,7 @@ button.mra-install { cursor: pointer; font-family: inherit; }
         </div>
         <div class="card setting-card">
           <div class="setting-row"><div><div class="t">Updates</div><div class="d" id="update-status">Not checked yet.</div></div>
-            <div class="btn-row wrap"><button class="btn small" id="btn-check-updates">Check for updates</button><button class="btn small primary" id="btn-update-now" style="display:none">Update</button><button class="btn small" id="btn-force-update" title="Download and run the latest installer even if no update is detected">Force update</button></div></div>
+            <div class="btn-row wrap"><button class="btn small" id="btn-check-updates">Check for updates</button><button class="btn small primary" id="btn-update-now" style="display:none">Update</button><button class="btn small" id="btn-force-update" title="Download and install the latest release even if no update is detected">Force update</button></div></div>
         </div>
         </section>
         <section class="st-pane" id="st-pane-personalization" role="tabpanel">
@@ -4874,7 +4874,7 @@ function openUpdatePrompt() {
   $("#modal-body").innerHTML = `
     <div class="m-head"><div class="ac-icon">${icon("download", 26)}</div>
       <div><div class="m-title">Update available</div><div class="ac-author">${esc(verLabel(u.current))} → ${esc(verLabel(u.latest))}</div></div></div>
-    <div class="m-desc">You're not on the latest version of Crit Launcher. Update now? The launcher will close and the installer will open.</div>
+    <div class="m-desc">You're not on the latest version of Crit Launcher. Update now? The launcher will close, replace itself, and reopen.</div>
     <div class="btn-row wrap"><button class="btn primary" id="up-yes">${icon("download", 15)}Update</button><button class="btn" id="up-skip">Skip</button><button class="btn ghost" id="up-mute">Don't remind me</button></div>
     <div class="hint" style="margin-top:10px">"Skip" asks again next time. "Don't remind me" stays quiet until you update.</div>`;
   $("#up-yes").addEventListener("click", runUpdate);
@@ -4889,7 +4889,7 @@ function runUpdate() {
   modalHit = null; addStep++;
   $("#modal-body").innerHTML = `
     <div class="m-title" style="margin-bottom:4px">Updating Crit Launcher</div>
-    <div class="m-desc" id="up-text">Downloading the installer...</div>
+    <div class="m-desc" id="up-text">Downloading the update...</div>
     <div class="bar big"><div id="up-bar"></div></div>
     <div class="form-error" id="up-error" style="margin-top:12px"></div>`;
   openModal(); modalBusy = true;
@@ -8504,7 +8504,7 @@ window.__critEvent = function (name, data) {
       break;
     case "updateInstalling":
       if ($("#up-bar")) $("#up-bar").style.width = "100%";
-      if ($("#up-text")) $("#up-text").textContent = "Starting the installer. The launcher will close now...";
+      if ($("#up-text")) $("#up-text").textContent = "Installing the update. Crit Launcher will reopen in a moment...";
       break;
     case "updateError":
       updateFailed(data.message);

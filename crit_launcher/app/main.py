@@ -7,7 +7,7 @@ import threading
 import time
 
 from ..bootstrap import init as init_environment
-from ..config.paths import IS_LINUX
+from ..config.paths import IS_LINUX, IS_OSX, RESOURCE_DIR
 from ..config.settings import launcher_window_geometry, settings_store
 from ..core.logs import log_exception
 from ..ui.page import prepare_page, start_asset_download
@@ -15,8 +15,79 @@ from ..ui.webview_lifecycle import cancel_edge_scripts_on_close
 from .facade import API
 
 
+def _check_macos_build() -> int:
+    """CI smoke test for the frozen app; never opens a window.
+
+    It checks that the Cocoa backend and bundled page/assets made it into the
+    app, and that HTTPS works with the packaged certificate setup.
+    """
+    failures = []
+    try:
+        import webview  # noqa: F401
+        import webview.platforms.cocoa  # noqa: F401
+
+        logging.info("macOS build check: Cocoa webview backend imported")
+    except Exception:
+        logging.exception("macOS build check: Cocoa webview backend")
+        failures.append("Cocoa webview backend")
+    for rel in ("index.html", "assets/dark_Bg.png", "assets/mc/minecraft.png"):
+        if not (RESOURCE_DIR / rel).is_file():
+            logging.error("macOS build check: missing resource %s", rel)
+            failures.append(f"resource {rel}")
+    if getattr(sys, "frozen", False):
+        from ..updates import macos as macos_update
+
+        bundle = macos_update.current_app_bundle()
+        if bundle is None:
+            logging.error("macOS build check: couldn't locate the app bundle")
+            failures.append("app bundle")
+        else:
+            logging.info("macOS build check: app bundle %s", bundle)
+    try:
+        import urllib.error
+
+        from ..core.http import http_get_json
+        from ..updates.changelog import CHANGELOG_REPO
+        from ..version import APP_VERSION
+
+        try:
+            release = http_get_json(
+                f"https://api.github.com/repos/{CHANGELOG_REPO}/releases/latest",
+                timeout=20, retries=2)
+            logging.info("macOS build check: version %s, latest release %s",
+                         APP_VERSION, release.get("tag_name"))
+        except urllib.error.HTTPError as exc:
+            # A shared runner can hit GitHub's anonymous rate limit. TLS still worked,
+            # which is what this smoke test is for; the release itself is published by
+            # an authenticated gh command.
+            if exc.code not in (403, 404, 429):
+                raise
+            logging.info("macOS build check: GitHub returned HTTP %s; TLS HTTPS works", exc.code)
+    except Exception:
+        logging.exception("macOS build check: HTTPS")
+        failures.append("HTTPS")
+    if failures:
+        logging.error("macOS build check failed: %s", ", ".join(failures))
+        return 1
+    logging.info("macOS build check passed")
+    return 0
+
+
 def main():
+    if sys.argv[1:] == ["--version"]:
+        from ..version import APP_VERSION, RELEASE_TAG
+
+        print(RELEASE_TAG or APP_VERSION)
+        return 0
     init_environment()
+    if sys.argv[1:] == ["--check-macos-build"]:
+        return _check_macos_build()
+    if IS_OSX:
+        from ..updates import macos as macos_update
+
+        app = macos_update.current_app_bundle()
+        if app is not None:
+            macos_update.cleanup_stale_backups(app)
     if len(sys.argv) >= 3 and sys.argv[1] == "--launch-instance":
         instance_name = " ".join(sys.argv[2:])
         api = API()
@@ -78,8 +149,9 @@ def main():
     except Exception:
         log_exception("hook shown event")
 
+    # macOS uses pywebview's native Cocoa/WKWebView backend; Linux ships Qt.
     try:
-        webview.start(gui="qt" if IS_LINUX else None, debug=False)
+        webview.start(gui="cocoa" if IS_OSX else ("qt" if IS_LINUX else None), debug=False)
     finally:
         api._begin_close()
         # Discord IPC can be blocked on a read, so don't hold up exit on it.

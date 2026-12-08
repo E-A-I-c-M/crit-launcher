@@ -5,9 +5,24 @@ import os
 from ..accounts.ely import authlib_injector
 from ..addons.critclient import client_skin_bridge
 from ..config.paths import ASSETS_DIR, DATA_DIR, LIBRARIES_DIR
-from ..core.system import classpath_sep
+from ..core.system import classpath_sep, current_os_name
 from ..instances.store import instance_dir, instance_game_dir
 from ..minecraft.rules import DEFAULT_MODERN_JVM_ARGS, resolve_argument_list, substitute
+
+
+def _ensure_macos_first_thread(jvm_args: list, args_spec: dict) -> list:
+    """LWJGL 3 must run on the process's first thread on macOS.
+
+    Minecraft 1.13+ declares ``-XstartOnFirstThread`` in its own JVM arguments, but loader
+    profiles and hand-built metadata can drop it and then the game dies with a GLFW error.
+    Pre-1.13 versions use AWT/LWJGL 2 and must keep launching exactly as Mojang did, so the
+    flag is only restored for the modern arguments format.
+    """
+    if current_os_name() != "osx" or not args_spec.get("jvm"):
+        return jvm_args
+    if "-XstartOnFirstThread" in jvm_args:
+        return jvm_args
+    return ["-XstartOnFirstThread"] + jvm_args
 
 
 def build_launch_command(meta: dict, account: dict, memory_mb: int, java_exe: str, options: dict = None) -> list:
@@ -53,6 +68,7 @@ def build_launch_command(meta: dict, account: dict, memory_mb: int, java_exe: st
         jvm_args = ["-cp", replacements["classpath"]] + jvm_args
     if not any(a.startswith("-Djava.library.path=") for a in jvm_args):
         jvm_args = [f"-Djava.library.path={natives_dir}"] + jvm_args
+    jvm_args = _ensure_macos_first_thread(jvm_args, args_spec)
 
     if args_spec.get("game"):
         game_args = resolve_argument_list(args_spec["game"], features, replacements)

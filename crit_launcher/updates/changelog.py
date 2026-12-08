@@ -5,7 +5,7 @@ import re
 from ..config.paths import DATA_DIR
 
 
-CHANGELOG_REPO = "snigglaberry/crit-launcher"
+CHANGELOG_REPO = "E-A-I-c-M/crit-launcher"
 
 
 def _version_tuple(tag) -> tuple:

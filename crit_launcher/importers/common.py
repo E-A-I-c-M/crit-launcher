@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 
+from ..config.paths import VANILLA_GAME_DIR
 from ..core.system import current_os_name
 
 
@@ -56,12 +57,11 @@ def _launcher_roots(launcher: str) -> list:
         return [home / ".local" / "share" / "ModrinthApp",
                 home / ".local" / "share" / "com.modrinth.theseus"]
     if launcher == "minecraft":
+        # The official launcher's own folder; its per-platform location lives in config.paths.
+        roots = [VANILLA_GAME_DIR]
         if system == "windows":
-            return [_windows_appdata() / ".minecraft",
-                    _windows_appdata() / "minecraft"]
-        if system == "osx":
-            return [home / "Library" / "Application Support" / "minecraft"]
-        return [home / ".minecraft"]
+            roots.append(_windows_appdata() / "minecraft")
+        return roots
     if launcher == "lunar":
         if system == "windows":
             return [home / ".lunarclient"]

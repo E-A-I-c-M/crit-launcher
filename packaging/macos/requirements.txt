@@ -1,0 +1,16 @@
+# Build and runtime dependencies for the macOS app (installed into build-macos/venv).
+# Pinned to the versions exercised by the native Apple Silicon build in this tree.
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+pywebview==6.2.1
+pyobjc-core==13.1
+pyobjc-framework-Cocoa==13.1
+pyobjc-framework-WebKit==13.1
+pyobjc-framework-Quartz==13.1
+pyobjc-framework-Security==13.1
+pyobjc-framework-UniformTypeIdentifiers==13.1
+pillow==13.0.0
+psutil==7.2.2
+truststore==0.10.5
+cryptography==51.0.1
+setuptools==84.2.1

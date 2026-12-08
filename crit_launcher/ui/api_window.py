@@ -41,6 +41,8 @@ class WindowApi:
     """Native window chrome: custom title bar, drag, resize, theme."""
 
     def _window_hwnd(self):
+        if sys.platform != "win32":
+            return 0
         window = self._window
         if window is None or self._closing:
             return 0
@@ -172,6 +174,9 @@ class WindowApi:
         return True
 
     def _frame_state(self) -> dict:
+        if sys.platform != "win32":
+            # macOS and Linux keep the native title bar, so there is no custom frame state.
+            return {"success": False}
         import ctypes
         user32 = ctypes.windll.user32
         user32.GetForegroundWindow.restype = ctypes.c_void_p
@@ -331,6 +336,8 @@ class WindowApi:
             return {"success": False}
 
     def window_control(self, action):
+        if sys.platform != "win32":
+            return {"success": False}
         try:
             handle = self._window_hwnd()
             if not handle:
@@ -364,6 +371,8 @@ class WindowApi:
 
         The web view owns the mouse capture, and only the window's own UI thread can take it over,
         so the move is started on that thread (not on the js-api worker thread)."""
+        if sys.platform != "win32":
+            return {"success": False}
         try:
             import ctypes
             from ctypes import wintypes

@@ -1,21 +1,35 @@
 """JS-bridge API: self-update."""
 
+import logging
 import os
+import posixpath
+import shutil
+import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
-from ..config.paths import DATA_DIR, IS_LINUX
+from ..config.paths import DATA_DIR, IS_LINUX, IS_OSX
 from ..config.settings import settings_store
 from ..core.http import http_download
 from ..core.logs import log_exception
 from ..version import APP_VERSION
+from . import macos as macos_update
 from .changelog import CHANGELOG_REPO, _version_tuple
-from .signature import update_signed_sha256
+from .constants import MACOS_UPDATE_ASSET
+from .signature import MACOS_UPDATE_TRUSTED_KEYS, update_signed_sha256
 
 
 class UpdatesApi:
     """Launcher self-update."""
+
+    def _installer_for(self, result: dict) -> bool:
+        if IS_OSX:
+            return bool(result.get("mac_url")) and bool(
+                getattr(sys, "frozen", False) and macos_update.current_app_bundle())
+        return bool(result.get("setup_url"))
 
     def check_for_updates(self, force=False):
         try:
@@ -24,9 +38,13 @@ class UpdatesApi:
                 return {"success": False, "error": res.get("error") or "Couldn't check for updates."}
             tag = res.get("tag") or ""
             muted = settings_store.read().get("update_muted_at") == APP_VERSION
+            newer = _version_tuple(tag) > _version_tuple(APP_VERSION)
+            installer = self._installer_for(res)
+            # A newer release without a macOS asset (for example a Windows-only or old
+            # DMG release on this fork) can't be installed, so don't offer it.
+            available = newer and (bool(res.get("mac_url")) if IS_OSX else True)
             return {"success": True, "current": APP_VERSION, "latest": tag,
-                    "available": _version_tuple(tag) > _version_tuple(APP_VERSION),
-                    "installer": bool(res.get("setup_url")), "muted": muted}
+                    "available": available, "installer": installer, "muted": muted}
         except Exception:
             log_exception("check_for_updates")
             return {"success": False, "error": "Couldn't check for updates."}
@@ -48,8 +66,20 @@ class UpdatesApi:
                 log_exception("open releases page")
             return {"success": False,
                     "error": "Opened the releases page in your browser. Download the new AppImage there."}
+        if IS_OSX:
+            if not getattr(sys, "frozen", False):
+                return {"success": False,
+                        "error": "Automatic updates are available in the packaged macOS app. "
+                                 f"Download it from https://github.com/{CHANGELOG_REPO}/releases/latest."}
+            if not macos_update.current_app_bundle():
+                return {"success": False, "error": "The updater couldn't locate the Crit Launcher app bundle."}
+            if getattr(self, "_mac_update_running", False):
+                return {"success": False, "error": "An update is already being installed."}
+            self._mac_update_running = True
+            threading.Thread(target=self._mac_update_worker, daemon=True).start()
+            return {"success": True}
         if os.name != "nt":
-            return {"success": False, "error": "Automatic updating is only available on Windows."}
+            return {"success": False, "error": "Automatic updating isn't available on this platform."}
         threading.Thread(target=self._update_worker, daemon=True).start()
         return {"success": True}
 
@@ -87,3 +117,80 @@ class UpdatesApi:
         except Exception:
             log_exception("update")
             self.emit("updateError", {"message": "Couldn't download the update. Check your connection and try again."})
+
+    def _mac_update_worker(self):
+        staging = None
+        installed = False
+        try:
+            res = self.get_changelog(True)
+            if not res.get("success"):
+                self.emit("updateError", {"message": res.get("error") or "Couldn't check for updates."})
+                return
+            url = res.get("mac_url")
+            if not url:
+                self.emit("updateError",
+                          {"message": "The latest release has no macOS app to install."})
+                return
+            asset_name = posixpath.basename(urlparse(url).path)
+            if asset_name != MACOS_UPDATE_ASSET:
+                self.emit("updateError", {"message": "The latest release's macOS asset has an unexpected name."})
+                return
+            try:
+                expected = update_signed_sha256(
+                    res, asset_name, trusted_keys=MACOS_UPDATE_TRUSTED_KEYS)
+            except RuntimeError as exc:
+                self.emit("updateError", {"message": str(exc)})
+                return
+
+            size = int(res.get("mac_size") or 0)
+            dest = DATA_DIR / "update" / asset_name
+            done = [0]
+
+            def progress(n):
+                done[0] += n
+                if size:
+                    self.emit("updateProgress", {"percent": min(100, int(done[0] * 100 / size))})
+
+            self.emit("updateProgress", {"percent": 0})
+            http_download(url, dest, size or None, expected, progress_cb=progress)
+            current_app = macos_update.current_app_bundle()
+            if current_app is None:
+                self.emit("updateError", {"message": "The updater couldn't locate the Crit Launcher app bundle."})
+                return
+            if not os.access(current_app.parent, os.W_OK):
+                self.emit("updateError", {
+                    "message": "Crit Launcher can't replace itself in this folder. Move it to "
+                               "~/Applications or another folder you own, then try again.",
+                })
+                return
+            # Staging beside the app keeps the swap on one filesystem, which is
+            # what makes renaming the old and new bundles atomic.
+            staging = Path(tempfile.mkdtemp(
+                prefix=f".{current_app.name}.update-", dir=str(current_app.parent)))
+            self.emit("updateInstalling", {})
+            new_app = macos_update.extract_app_zip(dest, staging)
+            macos_update.verify_app_bundle(new_app)
+            macos_update.clear_quarantine(new_app)
+            backup = macos_update.install_app_bundle(current_app, new_app)
+            installed = True
+            logging.info("Installed update %s; previous app kept at %s", res.get("tag"), backup)
+            self.emit("updateInstalling", {})
+            time.sleep(1.5)
+            if self._window is not None:
+                self._window.destroy()
+        except macos_update.MacUpdateError as exc:
+            logging.error("macOS update failed: %s", exc)
+            self.emit("updateError", {"message": str(exc)})
+        except Exception:
+            log_exception("macOS update")
+            self.emit("updateError",
+                      {"message": "Couldn't install the update. Check your connection and try again."})
+        finally:
+            self._mac_update_running = False
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
+            if installed:
+                try:
+                    dest.unlink(missing_ok=True)
+                except (NameError, OSError):
+                    pass

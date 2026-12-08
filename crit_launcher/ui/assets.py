@@ -6,12 +6,14 @@ import threading
 import urllib.request
 from pathlib import Path
 
-from ..config.paths import APP_DIR, DATA_DIR, IS_LINUX, PAGE_DIR, RESOURCE_DIR
+from ..config.paths import APP_DIR, DATA_DIR, IS_LINUX, IS_OSX, PAGE_DIR, RESOURCE_DIR
 from ..core.http import USER_AGENT
 from ..core.logs import log_exception
 
 
-UI_ASSETS_DIR = (DATA_DIR / "ui_assets") if IS_LINUX else (APP_DIR / "assets")
+# A frozen Linux AppImage and a macOS .app bundle are both read-only, so their artwork has
+# to live in the data folder; Windows keeps it beside the exe.
+UI_ASSETS_DIR = (DATA_DIR / "ui_assets") if (IS_LINUX or IS_OSX) else (APP_DIR / "assets")
 _ASSETS_RAW = "https://raw.githubusercontent.com/snigglaberry/crit-launcher/main/assets/"
 HOME_BG_ASSETS = {                       
     "dark_bg.png": _ASSETS_RAW + "dark_Bg.png",

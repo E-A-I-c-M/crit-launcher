@@ -52,12 +52,48 @@ def fix_maven_url(url: str) -> str:
     return url
 
 
+def _classifier(name: str) -> str:
+    parts = name.split(":")
+    return parts[3].split("@", 1)[0].lower() if len(parts) > 3 else ""
+
+
+def _macos_arm64_host() -> bool:
+    return current_os_name() == "osx" and current_arch() == "arm64"
+
+
+def _arm64_macos_native_artifacts(libraries: list, features: dict) -> set:
+    """``group:artifact`` pairs that ship an arm64 macOS natives jar in this version."""
+    keys = set()
+    for lib in libraries:
+        if lib.get("clientreq") is False:
+            continue
+        if "rules" in lib and not rules_allow(lib["rules"], features):
+            continue
+        name = lib.get("name", "")
+        if _classifier(name) == "natives-macos-arm64":
+            parts = name.split(":")
+            keys.add((parts[0], parts[1]))
+    return keys
+
+
 def collect_library_entries(libraries: list, features=None, dedupe: bool = True):
     classpath_entries = []
     native_entries = []
     features = features or {}
     seen_keys = set()
     seen_native_paths = set()
+
+    # Apple Silicon can't load Intel dylibs, and Mojang lists both macOS native jars for
+    # 1.19+ (natives-macos and natives-macos-arm64) with an OS-only rule. Fetch and launch
+    # only the arm64 one there; Windows and Linux keep every artifact Mojang lists.
+    arm64_only = _macos_arm64_host()
+    arm64_natives = _arm64_macos_native_artifacts(libraries, features) if arm64_only else set()
+
+    def _skip_intel_macos_natives(name: str) -> bool:
+        if not arm64_only or _classifier(name) != "natives-macos":
+            return False
+        parts = name.split(":")
+        return len(parts) > 1 and (parts[0], parts[1]) in arm64_natives
 
     def _key(name: str, path: str) -> str:
         # Launch classpaths only need one jar per group:artifact, but installer
@@ -74,6 +110,8 @@ def collect_library_entries(libraries: list, features=None, dedupe: bool = True)
             continue
 
         name = lib.get("name", "")
+        if _skip_intel_macos_natives(name):
+            continue
         downloads = lib.get("downloads") or {}
         artifact = downloads.get("artifact")
 
@@ -104,8 +142,13 @@ def collect_library_entries(libraries: list, features=None, dedupe: bool = True)
         if natives_map:
             classifier_key = natives_map.get(current_os_name())
             if classifier_key:
-                classifier_key = classifier_key.replace("${arch}", current_arch())
                 classifiers = downloads.get("classifiers", {})
+                if (arm64_only and "macos" in classifier_key.lower()
+                        and "arm64" not in classifier_key.lower()
+                        and classifier_key + "-arm64" in classifiers):
+                    # Older metadata that predates ${arch}: the arm64 dylibs are the usable ones.
+                    classifier_key += "-arm64"
+                classifier_key = classifier_key.replace("${arch}", current_arch())
                 native_artifact = classifiers.get(classifier_key)
                 if native_artifact and native_artifact.get("path"):
                     if native_artifact["path"] in seen_native_paths:

@@ -1,0 +1,245 @@
+name: Build macOS Apple Silicon release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: Build, sign and publish Apple Silicon app
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      CRIT_MAC_RELEASE_TAG: ${{ github.ref_name }}
+      CRIT_MAC_BUILD_VERSION: ${{ github.run_number }}
+      PYTHONUNBUFFERED: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require a native Apple Silicon tag build
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/tags/$GITHUB_REF_NAME"
+          test "$(uname -s)" = "Darwin"
+          test "$(uname -m)" = "arm64"
+          test -x /usr/bin/codesign
+          test -x /usr/bin/ditto
+          test -x /usr/bin/lipo
+          echo "runner: macOS $(sw_vers -productVersion) $(uname -m)"
+
+      - name: Set up native arm64 Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          architecture: arm64
+
+      - name: Verify Python is arm64
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import platform
+          import sys
+          assert platform.machine() == "arm64", platform.machine()
+          assert sys.version_info >= (3, 11), sys.version
+          print(sys.version)
+          PY
+
+      - name: Build the app and exact zip
+        run: |
+          set -euo pipefail
+          mkdir -p build-macos
+          log="$RUNNER_TEMP/crit-macos-build.log"
+          if ! ./packaging/macos/build.sh 2>&1 | tee "$log"; then
+            {
+              echo "### macOS packaging failure"
+              echo '```text'
+              tail -n 160 "$log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Run regression tests
+        env:
+          CRIT_LAUNCHER_DATA: ${{ runner.temp }}/crit-launcher-macos-tests
+        run: |
+          set -euo pipefail
+          mkdir -p "$CRIT_LAUNCHER_DATA"
+          build-macos/venv/bin/python -m unittest discover -s tests
+
+      - name: Smoke-test the packaged Cocoa app and HTTPS
+        env:
+          CRIT_LAUNCHER_DATA: ${{ runner.temp }}/crit-launcher-macos-smoke
+        run: |
+          set -euo pipefail
+          exe="dist-macos/CritLauncher.app/Contents/MacOS/CritLauncher"
+          test -x "$exe"
+          rm -rf "$CRIT_LAUNCHER_DATA"
+          if ! "$exe" --check-macos-build; then
+            {
+              echo "### Packaged macOS build check failed"
+              echo '```text'
+              if [ -f "$CRIT_LAUNCHER_DATA/launcher.log" ]; then
+                tail -n 200 "$CRIT_LAUNCHER_DATA/launcher.log"
+              else
+                echo "No launcher.log was created in $CRIT_LAUNCHER_DATA"
+              fi
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            [ -f "$CRIT_LAUNCHER_DATA/launcher.log" ] && cat "$CRIT_LAUNCHER_DATA/launcher.log"
+            exit 1
+          fi
+
+      - name: Verify metadata, signature and zip layout
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          app="dist-macos/CritLauncher.app"
+          exe="$app/Contents/MacOS/CritLauncher"
+          zip="dist-macos/CritLauncher-macOS-arm64.zip"
+          plist="$app/Contents/Info.plist"
+          test -x "$exe"
+          test -f "$zip"
+          /usr/bin/plutil -lint "$plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = "CritLauncher"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = "xyz.critlauncher.crit"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CritLauncherReleaseTag' "$plist")" = "$tag"
+          short="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
+          [[ "$short" =~ ^[0-9]+(\.[0-9]+){2}$ ]] || { echo "::error::CFBundleShortVersionString is not numeric: $short"; exit 1; }
+          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
+          [[ "$build" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "::error::CFBundleVersion is not numeric: $build"; exit 1; }
+          /usr/bin/lipo -archs "$exe" | grep -qw arm64
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
+          sig="$(/usr/bin/codesign -dv --verbose=4 "$app" 2>&1)"
+          printf '%s\n' "$sig" | grep -q '^Identifier=xyz\.critlauncher\.crit$'
+          printf '%s\n' "$sig" | grep -q '^Signature=adhoc$'
+          python3 - "$app/Contents/Resources/crit_launcher_build.json" "$tag" "$short" "$build" <<'PY'
+          import json
+          import sys
+          path, tag, short, build = sys.argv[1:5]
+          with open(path, encoding="utf-8") as handle:
+              data = json.load(handle)
+          assert data["release_tag"] == tag, data
+          assert data["short_version"] == short, data
+          assert data["build_version"] == build, data
+          assert data["asset"] == "CritLauncher-macOS-arm64.zip", data
+          assert data["architecture"] == "arm64", data
+          PY
+          python3 packaging/macos/check_zip.py "$zip" CritLauncher
+          tmp="$RUNNER_TEMP/crit-macos-zip-check"
+          rm -rf "$tmp"
+          mkdir -p "$tmp"
+          /usr/bin/ditto -x -k "$zip" "$tmp"
+          test -x "$tmp/CritLauncher.app/Contents/MacOS/CritLauncher"
+          /usr/bin/codesign --verify --deep --strict "$tmp/CritLauncher.app"
+          cmp "$plist" "$tmp/CritLauncher.app/Contents/Info.plist"
+
+      - name: Check for release asset conflicts before signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh auth status >/dev/null 2>&1
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            names="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            for name in CritLauncher-macOS-arm64.zip SHA256SUMS SHA256SUMS.sig; do
+              if printf '%s\n' "$names" | grep -Fxq "$name"; then
+                echo "::error::Release $TAG already has $name; refusing to overwrite another build's asset."
+                exit 1
+              fi
+            done
+            echo "Release $TAG exists without conflicting assets; its title, notes and assets will be preserved."
+          else
+            echo "Release $TAG does not exist yet; it will be created after signing."
+          fi
+
+      - name: Sign and verify the macOS update zip
+        env:
+          CRIT_MAC_UPDATE_SIGNING_KEY: ${{ secrets.CRIT_MAC_UPDATE_SIGNING_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/crit-mac-update-signing-key.pem"
+          cleanup() { rm -f "$key"; }
+          trap cleanup EXIT
+          test -n "${CRIT_MAC_UPDATE_SIGNING_KEY:-}" || { echo "::error::CRIT_MAC_UPDATE_SIGNING_KEY is not set"; exit 1; }
+          umask 077
+          rm -f "$key"
+          printf '%s\n' "$CRIT_MAC_UPDATE_SIGNING_KEY" > "$key"
+          chmod 600 "$key"
+          test "$(stat -f '%Lp' "$key")" = "600"
+          head -n 1 "$key" | grep -qx -- '-----BEGIN PRIVATE KEY-----' || { echo "::error::CRIT_MAC_UPDATE_SIGNING_KEY is not an unencrypted PKCS#8 PEM"; exit 1; }
+          grep -q -- '-----END PRIVATE KEY-----' "$key" || { echo "::error::CRIT_MAC_UPDATE_SIGNING_KEY is truncated"; exit 1; }
+          python="build-macos/venv/bin/python"
+          zip="dist-macos/CritLauncher-macOS-arm64.zip"
+          "$python" packaging/release.py sign --key "$key" --tag "$TAG" "$zip"
+          "$python" packaging/release.py verify --tag "$TAG" "$zip"
+          test -f dist-macos/SHA256SUMS
+          test -f dist-macos/SHA256SUMS.sig
+          test "$(wc -l < dist-macos/SHA256SUMS | tr -d ' ')" = "1"
+          grep -Eq '^[0-9a-f]{64}  CritLauncher-macOS-arm64\.zip$' dist-macos/SHA256SUMS
+          rm -f "$key"
+          trap - EXIT
+
+      - name: Ensure the signing key is removed
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/crit-mac-update-signing-key.pem"
+          test ! -e "$RUNNER_TEMP/crit-mac-update-signing-key.pem"
+
+      - name: Publish the signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          zip="dist-macos/CritLauncher-macOS-arm64.zip"
+          sums="dist-macos/SHA256SUMS"
+          sig="dist-macos/SHA256SUMS.sig"
+          test -f "$zip"
+          test -f "$sums"
+          test -f "$sig"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            names="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            for name in CritLauncher-macOS-arm64.zip SHA256SUMS SHA256SUMS.sig; do
+              if printf '%s\n' "$names" | grep -Fxq "$name"; then
+                echo "::error::Release $TAG already has $name; no assets were uploaded."
+                exit 1
+              fi
+            done
+            gh release upload "$TAG" "$zip" "$sums" "$sig"
+            echo "Added the macOS assets to existing release $TAG."
+            exit 0
+          fi
+          notes="$(cat <<EOF
+          Crit Launcher for macOS (Apple Silicon), release $TAG.
+
+          This build is ad-hoc signed, not Developer ID signed or notarized; macOS may ask for approval on first launch.
+          Downloads are verified by the updater with SHA256SUMS and SHA256SUMS.sig.
+          EOF
+          )"
+          gh release create "$TAG" --verify-tag --draft \
+            --title "Crit Launcher for macOS (Apple Silicon) $TAG" --notes "$notes"
+          if ! gh release upload "$TAG" "$zip" "$sums" "$sig"; then
+            gh release delete "$TAG" --yes >/dev/null 2>&1 || true
+            exit 1
+          fi
+          gh release edit "$TAG" --draft=false
+          echo "Published release $TAG with the signed macOS assets."

@@ -11,6 +11,7 @@ import re
 import zipfile
 from pathlib import Path
 
+from ..config.paths import VANILLA_GAME_DIR
 from ..core.system import current_os_name
 from ..minecraft.loaders import MOD_LOADERS, neoforge_version_to_mc
 from .common import (
@@ -442,7 +443,7 @@ def universal_known_roots():
         local = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
         documents = home / "Documents"
         return [
-            ("Minecraft Launcher", appdata / ".minecraft"),
+            ("Minecraft Launcher", VANILLA_GAME_DIR),
             ("ATLauncher", appdata / "ATLauncher" / "instances"),
             ("GDLauncher", appdata / "gdlauncher_next" / "instances"),
             ("GDLauncher", appdata / "GDLauncher" / "instances"),
@@ -455,7 +456,7 @@ def universal_known_roots():
     if system == "osx":
         support = home / "Library" / "Application Support"
         return [
-            ("Minecraft Launcher", home / "Library" / "Application Support" / "minecraft"),
+            ("Minecraft Launcher", VANILLA_GAME_DIR),
             ("ATLauncher", support / "ATLauncher" / "instances"),
             ("GDLauncher", support / "gdlauncher_next" / "instances"),
             ("CurseForge", home / "Documents" / "curseforge" / "minecraft" / "Instances"),
@@ -466,7 +467,7 @@ def universal_known_roots():
     data = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share"))
     config = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
     return [
-        ("Minecraft Launcher", home / ".minecraft"),
+        ("Minecraft Launcher", VANILLA_GAME_DIR),
         ("ATLauncher", data / "ATLauncher" / "instances"),
         ("GDLauncher", config / "gdlauncher_next" / "instances"),
         ("CurseForge", home / "Documents" / "curseforge" / "minecraft" / "Instances"),

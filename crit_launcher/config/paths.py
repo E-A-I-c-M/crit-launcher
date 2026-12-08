@@ -27,15 +27,21 @@ def _app_dir() -> Path:
 RESOURCE_DIR = _resource_dir()
 APP_DIR = _app_dir()
 
+IS_WINDOWS = os.name == "nt"
 IS_LINUX = sys.platform.startswith("linux")
+IS_OSX = sys.platform == "darwin"
+IS_MACOS = IS_OSX        # the same platform, under the name the macOS code reads better with
 
 
 def _default_data_dir() -> Path:
-    """Windows keeps data beside the exe. On Linux the app often lives in a read-only
-    AppImage mount, so data goes to the XDG data directory instead."""
+    """Windows keeps data beside the exe. Linux and macOS run the app from a read-only
+    image or bundle (AppImage mount, .app in /Applications), so their data goes to the
+    user's own application data folder instead."""
     if IS_LINUX:
         base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
         return Path(base) / "crit-launcher"
+    if IS_OSX:
+        return Path.home() / "Library" / "Application Support" / "crit-launcher"
     return APP_DIR / "launcher_data"
 
 
@@ -64,6 +70,27 @@ PAGE_DIR = DATA_DIR / "web" if getattr(sys, "frozen", False) else RESOURCE_DIR
 ACCOUNTS_FILE = DATA_DIR / "accounts.json"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 LOG_FILE = DATA_DIR / "launcher.log"
+
+
+def _vanilla_game_dir() -> Path:
+    """Mojang's own Minecraft folder (``.minecraft``) for this platform.
+
+    Import scanners and Java discovery both read it, so the per-platform location lives
+    here once instead of being spelled out in each of them. Crit never owns this folder:
+    it is only a source of instances and runtimes, so it is not created by ensure_data_dirs().
+    """
+    if IS_WINDOWS:
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / ".minecraft"
+    if IS_OSX:
+        return Path.home() / "Library" / "Application Support" / "minecraft"
+    return Path.home() / ".minecraft"
+
+
+VANILLA_GAME_DIR = _vanilla_game_dir()
+# The official launcher's managed Java runtimes (jre-legacy, java-runtime-gamma, ...).
+VANILLA_RUNTIME_DIR = VANILLA_GAME_DIR / "runtime"
 
 
 def ensure_data_dirs() -> None:

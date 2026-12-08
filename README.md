@@ -40,6 +40,27 @@ then run `packaging/windows/critsetup.iss`
 
 linux: run `bash packaging/linux/build-appimage.sh` or use the manual **Build Linux AppImage** GitHub Actions workflow.
 
+## macOS (Apple Silicon)
+
+Build a native arm64 `CritLauncher.app` and `CritLauncher-macOS-arm64.zip` on an Apple Silicon Mac:
+
+```sh
+./packaging/macos/build.sh
+```
+
+Pushing a tag that starts with `v` (for example `v1.0.0-mac`) runs `.github/workflows/build-mac.yml`, which
+builds, tests and signs the zip, then publishes it to the matching GitHub Release.
+
+On macOS, launcher data lives in `~/Library/Application Support/crit-launcher`; the official
+Minecraft folder is read from `~/Library/Application Support/minecraft`. Java discovery prefers native arm64
+runtimes (including `/usr/libexec/java_home -a arm64`) and Mojang's `mac-os-arm64` runtimes.
+
+The packaged app checks this fork's releases. When a newer tag is published, it downloads the signed
+macOS zip, verifies `SHA256SUMS.sig` and the zip checksum, validates the bundle and code signature,
+swaps the `.app` atomically (keeping a temporary backup), runs `xattr -cr` and relaunches.
+Keep the app in a folder you can write to (for example `/Applications` as an admin or `~/Applications`).
+The app is ad-hoc signed, not notarized, so first launch may need **System Settings → Privacy & Security → Open Anyway**.
+
 ## release signatures
 
 Place the finished binaries together in a release directory. Sign them there with the Ed25519
@@ -53,4 +74,8 @@ python packaging/release.py verify --tag v1.9 output/crit.exe output/setup.exe o
 ```
 
 Upload the binaries, `SHA256SUMS` and `SHA256SUMS.sig` to the matching GitHub Release.
+macOS zips use a separate fork key stored in the `CRIT_MAC_UPDATE_SIGNING_KEY` Actions secret;
+`packaging/release.py` picks the key family from the `.zip` asset name. The private key is not
+committed (`release-keys/` is ignored): back it up securely. Rotating it requires shipping a
+new app build that trusts the replacement public key.
 The updater checks the signature against that exact tag and the downloaded installer's SHA-256 before running it.

@@ -3,10 +3,13 @@ __pycache__/
 launcher_data/
 build/
 build-linux/
+build-macos/
 dist/
 dist-linux/
+dist-macos/
 output/
 *.spec
+!packaging/macos/*.spec
 .venv/
 .pytest_cache/
 .env
