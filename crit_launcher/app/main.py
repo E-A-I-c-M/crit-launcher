@@ -15,6 +15,26 @@ from ..ui.webview_lifecycle import cancel_edge_scripts_on_close
 from .facade import API
 
 
+def _packaged_release_tag():
+    """The full tag stamped into Info.plist, or None when running from source."""
+    import plistlib
+    from pathlib import Path
+
+    if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+        return None
+    executable = Path(sys.executable).resolve()
+    bundle = next((p for p in executable.parents if p.suffix.lower() == ".app"), None)
+    if bundle is None:
+        return None
+    try:
+        with (bundle / "Contents" / "Info.plist").open("rb") as handle:
+            info = plistlib.load(handle)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return None
+    tag = str(info.get("CritLauncherReleaseTag") or "").strip()
+    return tag or None
+
+
 def _check_macos_build() -> int:
     """CI smoke test for the frozen app; never opens a window.
 
@@ -75,9 +95,9 @@ def _check_macos_build() -> int:
 
 def main():
     if sys.argv[1:] == ["--version"]:
-        from ..version import APP_VERSION, RELEASE_TAG
+        from ..version import APP_VERSION
 
-        print(RELEASE_TAG or APP_VERSION)
+        print(_packaged_release_tag() or f"v{APP_VERSION}")
         return 0
     init_environment()
     if sys.argv[1:] == ["--check-macos-build"]:

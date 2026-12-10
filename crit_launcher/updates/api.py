@@ -38,12 +38,18 @@ class UpdatesApi:
                 return {"success": False, "error": res.get("error") or "Couldn't check for updates."}
             tag = res.get("tag") or ""
             muted = settings_store.read().get("update_muted_at") == APP_VERSION
-            newer = _version_tuple(tag) > _version_tuple(APP_VERSION)
             installer = self._installer_for(res)
-            # A newer release without a macOS asset (for example a Windows-only or old
-            # DMG release on this fork) can't be installed, so don't offer it.
-            available = newer and (bool(res.get("mac_url")) if IS_OSX else True)
-            return {"success": True, "current": APP_VERSION, "latest": tag,
+            if IS_OSX:
+                # The installable version is the fork's signed macOS build, not merely
+                # the upstream tag: an upstream release with no mac asset isn't an update.
+                mac_tag = res.get("mac_tag") or ""
+                available = bool(res.get("mac_url")) and (
+                    _version_tuple(mac_tag) > _version_tuple(APP_VERSION))
+                latest = mac_tag or tag
+            else:
+                available = _version_tuple(tag) > _version_tuple(APP_VERSION)
+                latest = tag
+            return {"success": True, "current": APP_VERSION, "latest": latest,
                     "available": available, "installer": installer, "muted": muted}
         except Exception:
             log_exception("check_for_updates")
@@ -135,9 +141,14 @@ class UpdatesApi:
             if asset_name != MACOS_UPDATE_ASSET:
                 self.emit("updateError", {"message": "The latest release's macOS asset has an unexpected name."})
                 return
+            mac_assets = res.get("mac_assets") or []
+            if not any(a.get("name") == MACOS_UPDATE_ASSET for a in mac_assets):
+                self.emit("updateError", {"message": "The latest release's macOS asset is incomplete."})
+                return
+            mac_release = {"tag_name": res.get("mac_tag"), "assets": mac_assets}
             try:
                 expected = update_signed_sha256(
-                    res, asset_name, trusted_keys=MACOS_UPDATE_TRUSTED_KEYS)
+                    mac_release, asset_name, trusted_keys=MACOS_UPDATE_TRUSTED_KEYS)
             except RuntimeError as exc:
                 self.emit("updateError", {"message": str(exc)})
                 return
@@ -173,7 +184,8 @@ class UpdatesApi:
             macos_update.clear_quarantine(new_app)
             backup = macos_update.install_app_bundle(current_app, new_app)
             installed = True
-            logging.info("Installed update %s; previous app kept at %s", res.get("tag"), backup)
+            logging.info("Installed update %s; previous app kept at %s",
+                         res.get("mac_tag"), backup)
             self.emit("updateInstalling", {})
             time.sleep(1.5)
             if self._window is not None:

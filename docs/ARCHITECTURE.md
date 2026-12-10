@@ -16,7 +16,7 @@ crit_launcher/
   minecraft/ horizon/ launch/ updates/ news/ discord/ tunnel/ ui/     one package per feature
 index.html               Windows UI          index.linux.html   Linux UI (picked automatically on Linux)
 assets/                  UI artwork (the path is also a raw.githubusercontent URL, do not move it)
-packaging/               windows/critsetup.iss, linux/ (AppImage build)
+packaging/               windows/critsetup.iss, linux/ (AppImage build), macos/ (.app + zip)
 tests/                   unit tests + API-surface checks
 ```
 
@@ -196,8 +196,10 @@ add the mixin to the bases in `app/facade.py`, and add its methods to `tests/api
 | `crit_launcher/ui/page.py` | Preparing the HTML page and the home artwork. |
 | `crit_launcher/ui/winframe.py` | Windows title bar / frame constants and DWM helpers. |
 | `crit_launcher/updates/api.py` | JS-bridge API: self-update. |
-| `crit_launcher/updates/api_changelog.py` | JS-bridge API: changelog. |
-| `crit_launcher/updates/changelog.py` | Release notes and version comparison. |
+| `crit_launcher/updates/api_changelog.py` | JS-bridge API: upstream changelog plus the signed macOS mirror release. |
+| `crit_launcher/updates/changelog.py` | Release notes, version comparison and the upstream/mirror repository names. |
+| `crit_launcher/updates/constants.py` | Shared macOS asset and bundle names. |
+| `crit_launcher/updates/macos.py` | Validating, atomically swapping and relaunching the macOS app bundle. |
 | `crit_launcher/updates/signature.py` | Signature check for launcher updates. |
 
 ## JS-callable methods

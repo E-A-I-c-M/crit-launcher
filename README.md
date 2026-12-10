@@ -48,16 +48,21 @@ Build a native arm64 `CritLauncher.app` and `CritLauncher-macOS-arm64.zip` on an
 ./packaging/macos/build.sh
 ```
 
-Pushing a tag that starts with `v` (for example `v1.0.0-mac`) runs `.github/workflows/build-mac.yml`, which
-builds, tests and signs the zip, then publishes it to the matching GitHub Release.
+Pushing a tag that starts with `v` (for example `v1.9-mac`) runs `.github/workflows/build-mac.yml`, which
+builds, tests and signs the zip, then publishes it to the matching GitHub Release. A scheduled mirror
+workflow also checks the official `snigglaberry/crit-launcher` releases and turns each new upstream tag into
+a signed macOS release here (for example upstream `v1.9` becomes `v1.9-mac`).
 
 On macOS, launcher data lives in `~/Library/Application Support/crit-launcher`; the official
 Minecraft folder is read from `~/Library/Application Support/minecraft`. Java discovery prefers native arm64
 runtimes (including `/usr/libexec/java_home -a arm64`) and Mojang's `mac-os-arm64` runtimes.
 
-The packaged app checks this fork's releases. When a newer tag is published, it downloads the signed
-macOS zip, verifies `SHA256SUMS.sig` and the zip checksum, validates the bundle and code signature,
-swaps the `.app` atomically (keeping a temporary backup), runs `xattr -cr` and relaunches.
+The packaged app reads the official upstream release notes/version and installs the signed macOS build
+published by this fork. When a newer macOS tag is available, it downloads the zip, verifies `SHA256SUMS.sig`
+and the zip checksum, validates the bundle and code signature, swaps the `.app` atomically (keeping a
+temporary backup), runs `xattr -cr` and relaunches. `mirror-upstream.yml` runs every six hours; it
+merges the upstream release tag, creates the `vX.Y-mac` tag and release draft, and queues the signed build.
+If upstream changes conflict with the macOS port, it fails without replacing the app.
 Keep the app in a folder you can write to (for example `/Applications` as an admin or `~/Applications`).
 The app is ad-hoc signed, not notarized, so first launch may need **System Settings → Privacy & Security → Open Anyway**.
 

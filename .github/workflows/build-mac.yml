@@ -4,6 +4,14 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing tag to build, e.g. v1.9-mac"
+        required: true
+      upstream_tag:
+        description: "Upstream release this mac build mirrors, e.g. v1.9"
+        required: true
 
 permissions:
   contents: read
@@ -20,7 +28,6 @@ jobs:
     permissions:
       contents: write
     env:
-      CRIT_MAC_RELEASE_TAG: ${{ github.ref_name }}
       CRIT_MAC_BUILD_VERSION: ${{ github.run_number }}
       PYTHONUNBUFFERED: "1"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
@@ -29,17 +36,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Require a native Apple Silicon tag build
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REF" = "refs/tags/$GITHUB_REF_NAME"
-          test "$(uname -s)" = "Darwin"
-          test "$(uname -m)" = "arm64"
-          test -x /usr/bin/codesign
-          test -x /usr/bin/ditto
-          test -x /usr/bin/lipo
-          echo "runner: macOS $(sw_vers -productVersion) $(uname -m)"
+          ref: ${{ inputs.release_tag || github.ref }}
+          fetch-depth: 0
 
       - name: Set up native arm64 Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -57,6 +55,63 @@ jobs:
           assert sys.version_info >= (3, 11), sys.version
           print(sys.version)
           PY
+
+      - name: Resolve the release tag
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            release_tag="$INPUT_RELEASE_TAG"
+            upstream_tag="$INPUT_UPSTREAM_TAG"
+            test -n "$release_tag"
+            test -n "$upstream_tag"
+          else
+            release_tag="$GITHUB_REF_NAME"
+            upstream_tag="$GITHUB_REF_NAME"
+          fi
+          [[ "$release_tag" =~ ^v[0-9] ]] || { echo "::error::not a release tag: $release_tag"; exit 1; }
+          [[ "$upstream_tag" =~ ^v[0-9] ]] || { echo "::error::not an upstream tag: $upstream_tag"; exit 1; }
+          release_version="$(python3 - "$release_tag" <<'PY2'
+          import re, sys
+          match = re.match(r"^v(\d+(?:\.\d+){0,2})", sys.argv[1])
+          print(match.group(1) if match else "")
+          PY2
+          )"
+          upstream_version="$(python3 - "$upstream_tag" <<'PY2'
+          import re, sys
+          match = re.match(r"^v(\d+(?:\.\d+){0,2})", sys.argv[1])
+          print(match.group(1) if match else "")
+          PY2
+          )"
+          test -n "$release_version"
+          test -n "$upstream_version"
+          python3 - "$release_version" "$upstream_version" <<'PY2'
+          import sys
+          release = tuple(int(part) for part in sys.argv[1].split("."))
+          upstream = tuple(int(part) for part in sys.argv[2].split("."))
+          while len(release) < 3: release += (0,)
+          while len(upstream) < 3: upstream += (0,)
+          assert release >= upstream, f"mirror {release} is older than upstream {upstream}"
+          PY2
+          echo "RELEASE_TAG=$release_tag" >> "$GITHUB_ENV"
+          echo "UPSTREAM_TAG=$upstream_tag" >> "$GITHUB_ENV"
+          echo "CRIT_MAC_RELEASE_TAG=$release_tag" >> "$GITHUB_ENV"
+          echo "Building $release_tag from upstream $upstream_tag"
+
+      - name: Require a native Apple Silicon tag build
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            test "$GITHUB_REF" = "refs/tags/$GITHUB_REF_NAME"
+          fi
+          test "$(uname -s)" = "Darwin"
+          test "$(uname -m)" = "arm64"
+          test -x /usr/bin/codesign
+          test -x /usr/bin/ditto
+          test -x /usr/bin/lipo
+          echo "runner: macOS $(sw_vers -productVersion) $(uname -m)"
 
       - name: Build the app and exact zip
         run: |
@@ -107,7 +162,7 @@ jobs:
       - name: Verify metadata, signature and zip layout
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           app="dist-macos/CritLauncher.app"
           exe="$app/Contents/MacOS/CritLauncher"
           zip="dist-macos/CritLauncher-macOS-arm64.zip"
@@ -152,27 +207,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           gh auth status >/dev/null 2>&1
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            names="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            names="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
             for name in CritLauncher-macOS-arm64.zip SHA256SUMS SHA256SUMS.sig; do
               if printf '%s\n' "$names" | grep -Fxq "$name"; then
-                echo "::error::Release $TAG already has $name; refusing to overwrite another build's asset."
+                echo "::error::Release $RELEASE_TAG already has $name; refusing to overwrite another build's asset."
                 exit 1
               fi
             done
-            echo "Release $TAG exists without conflicting assets; its title, notes and assets will be preserved."
+            echo "Release $RELEASE_TAG exists without conflicting assets; its title, notes and assets will be preserved."
           else
-            echo "Release $TAG does not exist yet; it will be created after signing."
+            echo "Release $RELEASE_TAG does not exist yet; it will be created after signing."
           fi
 
       - name: Sign and verify the macOS update zip
         env:
           CRIT_MAC_UPDATE_SIGNING_KEY: ${{ secrets.CRIT_MAC_UPDATE_SIGNING_KEY }}
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           key="$RUNNER_TEMP/crit-mac-update-signing-key.pem"
@@ -188,8 +241,8 @@ jobs:
           grep -q -- '-----END PRIVATE KEY-----' "$key" || { echo "::error::CRIT_MAC_UPDATE_SIGNING_KEY is truncated"; exit 1; }
           python="build-macos/venv/bin/python"
           zip="dist-macos/CritLauncher-macOS-arm64.zip"
-          "$python" packaging/release.py sign --key "$key" --tag "$TAG" "$zip"
-          "$python" packaging/release.py verify --tag "$TAG" "$zip"
+          "$python" packaging/release.py sign --key "$key" --tag "$RELEASE_TAG" "$zip"
+          "$python" packaging/release.py verify --tag "$RELEASE_TAG" "$zip"
           test -f dist-macos/SHA256SUMS
           test -f dist-macos/SHA256SUMS.sig
           test "$(wc -l < dist-macos/SHA256SUMS | tr -d ' ')" = "1"
@@ -207,7 +260,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           zip="dist-macos/CritLauncher-macOS-arm64.zip"
@@ -216,30 +268,31 @@ jobs:
           test -f "$zip"
           test -f "$sums"
           test -f "$sig"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            names="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            names="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
             for name in CritLauncher-macOS-arm64.zip SHA256SUMS SHA256SUMS.sig; do
               if printf '%s\n' "$names" | grep -Fxq "$name"; then
-                echo "::error::Release $TAG already has $name; no assets were uploaded."
+                echo "::error::Release $RELEASE_TAG already has $name; no assets were uploaded."
                 exit 1
               fi
             done
-            gh release upload "$TAG" "$zip" "$sums" "$sig"
-            echo "Added the macOS assets to existing release $TAG."
+            gh release upload "$RELEASE_TAG" "$zip" "$sums" "$sig"
+            gh release edit "$RELEASE_TAG" --draft=false
+            echo "Published the macOS assets on existing release $RELEASE_TAG."
             exit 0
           fi
           notes="$(cat <<EOF
-          Crit Launcher for macOS (Apple Silicon), release $TAG.
+          Crit Launcher for macOS (Apple Silicon), release $RELEASE_TAG.
 
           This build is ad-hoc signed, not Developer ID signed or notarized; macOS may ask for approval on first launch.
           Downloads are verified by the updater with SHA256SUMS and SHA256SUMS.sig.
           EOF
           )"
-          gh release create "$TAG" --verify-tag --draft \
-            --title "Crit Launcher for macOS (Apple Silicon) $TAG" --notes "$notes"
-          if ! gh release upload "$TAG" "$zip" "$sums" "$sig"; then
-            gh release delete "$TAG" --yes >/dev/null 2>&1 || true
+          gh release create "$RELEASE_TAG" --verify-tag --draft \
+            --title "Crit Launcher for macOS (Apple Silicon) $RELEASE_TAG" --notes "$notes"
+          if ! gh release upload "$RELEASE_TAG" "$zip" "$sums" "$sig"; then
+            gh release delete "$RELEASE_TAG" --yes >/dev/null 2>&1 || true
             exit 1
           fi
-          gh release edit "$TAG" --draft=false
-          echo "Published release $TAG with the signed macOS assets."
+          gh release edit "$RELEASE_TAG" --draft=false
+          echo "Published release $RELEASE_TAG with the signed macOS assets."

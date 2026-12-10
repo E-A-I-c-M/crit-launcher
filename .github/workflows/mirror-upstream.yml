@@ -1,0 +1,102 @@
+name: Mirror upstream release to macOS
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: upstream-macos-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Mirror a new upstream release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      UPSTREAM_REPO: snigglaberry/crit-launcher
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Find an unmigrated upstream release
+        id: pick
+        run: |
+          set -euo pipefail
+          gh api "repos/$UPSTREAM_REPO/releases?per_page=100" > upstream-releases.json
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > mirror-releases.json
+          python3 packaging/macos/upstream_release.py pick \
+            --upstream upstream-releases.json --mirror mirror-releases.json > picked.json
+          cat picked.json
+          python3 - > "$GITHUB_OUTPUT" <<'PY'
+          import json
+          with open("picked.json", encoding="utf-8") as handle:
+              data = json.load(handle)
+          for key in ("tag", "version", "mirror_tag", "name", "html_url"):
+              print(f"{key}={data.get(key) or ''}")
+          PY
+          if [ -n "$(python3 -c 'import json; print(json.load(open("picked.json")).get("mirror_tag", ""))')" ]; then
+            echo "New upstream release found"
+          else
+            echo "No new upstream release"
+          fi
+
+      - name: Merge the upstream release and tag the macOS build
+        if: steps.pick.outputs.mirror_tag != ''
+        run: |
+          set -euo pipefail
+          upstream_tag="${{ steps.pick.outputs.tag }}"
+          mirror_tag="${{ steps.pick.outputs.mirror_tag }}"
+          git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
+          git fetch upstream --no-tags "refs/tags/$upstream_tag:refs/tags/upstream/$upstream_tag"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git merge --no-edit "refs/tags/upstream/$upstream_tag"
+          git tag "$mirror_tag"
+          git push origin HEAD:main
+          git push origin "$mirror_tag"
+          echo "Pushed $mirror_tag from upstream $upstream_tag"
+
+      - name: Draft the release with upstream notes
+        if: steps.pick.outputs.mirror_tag != ''
+        run: |
+          set -euo pipefail
+          upstream_tag="${{ steps.pick.outputs.tag }}"
+          mirror_tag="${{ steps.pick.outputs.mirror_tag }}"
+          upstream_url="${{ steps.pick.outputs.html_url }}"
+          gh release view "$upstream_tag" --repo "$UPSTREAM_REPO" \
+            --json body --jq '.body // ""' > upstream-body.md
+          {
+            echo "macOS Apple Silicon build mirroring upstream \`$upstream_tag\`."
+            echo
+            echo "The macOS app is built and signed by this fork's release workflow; it is"
+            echo "ad-hoc signed and not notarized, so macOS may ask for approval on first launch."
+            echo
+            echo "Upstream release: $upstream_url"
+            echo
+            if [ -s upstream-body.md ]; then cat upstream-body.md; fi
+          } > release-notes.md
+          gh release create "$mirror_tag" --draft --verify-tag \
+            --title "Crit Launcher for macOS (Apple Silicon) $mirror_tag" \
+            --notes-file release-notes.md
+          echo "Created draft release $mirror_tag"
+
+      - name: Trigger the signed macOS build
+        if: steps.pick.outputs.mirror_tag != ''
+        env:
+          RELEASE_TAG: ${{ steps.pick.outputs.mirror_tag }}
+          UPSTREAM_TAG: ${{ steps.pick.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh workflow run build-mac.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_TAG" \
+            -f release_tag="$RELEASE_TAG" -f upstream_tag="$UPSTREAM_TAG"
+          echo "Queued build-mac.yml for $RELEASE_TAG"

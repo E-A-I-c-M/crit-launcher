@@ -12,7 +12,6 @@ from unittest.mock import patch
 from crit_launcher.updates import api as updates_api
 from crit_launcher.updates import api_changelog, macos, signature
 from crit_launcher.updates.changelog import _version_tuple
-from crit_launcher.version import _numeric_version
 
 
 def make_app(root: Path, marker: str, name: str = "CritLauncher.app") -> Path:
@@ -173,11 +172,6 @@ class VersionTests(unittest.TestCase):
         self.assertGreater(_version_tuple("v1.1.0-mac"), _version_tuple("1.0.9-mac"))
         self.assertEqual(_version_tuple("v1.0.0-mac"), _version_tuple("1.0.0"))
 
-    def test_numeric_version_comes_from_the_release_tag(self):
-        self.assertEqual(_numeric_version("v1.0.1-mac"), "1.0.1")
-        self.assertEqual(_numeric_version("v1.9"), "1.9")
-        self.assertIsNone(_numeric_version("mac"))
-
     def test_newer_release_without_a_mac_asset_is_not_offered(self):
         api = updates_api.UpdatesApi()
         with patch.object(api, "get_changelog", create=True,
@@ -190,7 +184,8 @@ class VersionTests(unittest.TestCase):
     def test_newer_mac_release_is_offered(self):
         api = updates_api.UpdatesApi()
         with patch.object(api, "get_changelog", create=True,
-                          return_value={"success": True, "tag": "v1.0.1-mac",
+                          return_value={"success": True, "tag": "v1.10",
+                                        "mac_tag": "v1.10-mac",
                                         "mac_url": "https://example.test/app.zip"}), \
                 patch.object(updates_api, "IS_OSX", True), \
                 patch.object(macos, "current_app_bundle", return_value=Path("/tmp/CritLauncher.app")), \
@@ -198,21 +193,47 @@ class VersionTests(unittest.TestCase):
             result = api.check_for_updates()
         self.assertTrue(result["available"])
         self.assertTrue(result["installer"])
+        self.assertEqual(result["latest"], "v1.10-mac")
+
+    def test_upstream_version_without_a_new_mac_build_is_not_offered(self):
+        api = updates_api.UpdatesApi()
+        with patch.object(api, "get_changelog", create=True,
+                          return_value={"success": True, "tag": "v1.9",
+                                        "mac_tag": "v1.0.0-mac",
+                                        "mac_url": "https://example.test/old.zip"}), \
+                patch.object(updates_api, "IS_OSX", True):
+            result = api.check_for_updates()
+        self.assertFalse(result["available"])
 
 
 class MacChangelogTests(unittest.TestCase):
-    def test_release_exposes_the_macos_asset(self):
-        release = {"tag_name": "v1.0.1-mac", "name": "Test", "published_at": "2026-01-01T00:00:00Z",
-                   "body": "notes", "assets": [
-                       {"name": "CritLauncher-macOS-arm64.zip", "size": 123,
-                        "browser_download_url": "https://example.test/app.zip", "url": "https://api.test/1"}]}
+    def test_release_exposes_the_macos_mirror_asset(self):
+        upstream = {"tag_name": "v1.9", "name": "Test", "published_at": "2026-01-01T00:00:00Z",
+                    "body": "notes", "assets": [{"name": "setup.exe", "size": 1,
+                                                  "browser_download_url": "https://example.test/setup.exe"}]}
+        mirror = {"tag_name": "v1.9-mac", "draft": False, "assets": [
+            {"name": "CritLauncher-macOS-arm64.zip", "size": 123,
+             "browser_download_url": "https://example.test/app.zip", "url": "https://api.test/1"}]}
         with tempfile.TemporaryDirectory() as tmp, \
-                patch.object(api_changelog, "http_get_json", return_value=release), \
+                patch.object(api_changelog, "http_get_json", side_effect=[upstream, [mirror]]), \
                 patch.object(api_changelog, "CHANGELOG_CACHE", Path(tmp) / "cache.json"), \
                 patch.object(api_changelog, "_changelog_mem", {}):
             result = api_changelog.ChangelogApi().get_changelog(force=True)
+        self.assertEqual(result["tag"], "v1.9")
+        self.assertEqual(result["mac_tag"], "v1.9-mac")
         self.assertEqual(result["mac_url"], "https://example.test/app.zip")
         self.assertEqual(result["mac_size"], 123)
+
+    def test_upstream_release_without_a_mac_mirror_has_no_mac_asset(self):
+        upstream = {"tag_name": "v1.9", "name": "Test", "body": "notes", "assets": []}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(api_changelog, "http_get_json", side_effect=[upstream, []]), \
+                patch.object(api_changelog, "CHANGELOG_CACHE", Path(tmp) / "cache.json"), \
+                patch.object(api_changelog, "_changelog_mem", {}):
+            result = api_changelog.ChangelogApi().get_changelog(force=True)
+        self.assertEqual(result["tag"], "v1.9")
+        self.assertIsNone(result["mac_tag"])
+        self.assertIsNone(result["mac_url"])
 
 
 class MacUpdateWorkerTests(unittest.TestCase):
@@ -234,9 +255,10 @@ class MacUpdateWorkerTests(unittest.TestCase):
         if include_mac:
             assets.append({"name": "CritLauncher-macOS-arm64.zip",
                            "browser_download_url": "https://example.test/CritLauncher-macOS-arm64.zip"})
-        return {"success": True, "tag": "v1.0.1-mac", "mac_url": (
-            "https://example.test/CritLauncher-macOS-arm64.zip" if include_mac else None),
-            "mac_size": self.archive.stat().st_size, "assets": assets}
+        return {"success": True, "tag": "v1.9", "mac_tag": "v1.9-mac",
+                "mac_url": ("https://example.test/CritLauncher-macOS-arm64.zip" if include_mac else None),
+                "mac_size": self.archive.stat().st_size, "mac_assets": assets,
+                "assets": assets}
 
     def _run_worker(self):
         with patch.object(self.api, "get_changelog", return_value=self._release(), create=True), \
