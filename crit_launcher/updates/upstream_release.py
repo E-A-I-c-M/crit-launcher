@@ -29,20 +29,23 @@ def _sort_key(release):
 
 
 def pick(upstream_releases, mirror_releases):
-    """The newest published upstream release that has no matching fork release."""
+    """Mirror the newest published upstream release, unless it is already mirrored.
+
+    Deliberately never backfills older releases: after v1.9 is mirrored, an older
+    unmirrored v1.8 must not become a second, downgrade-shaped macOS release.
+    """
     known = {row.get("tag_name") for row in mirror_releases}
-    candidates = []
-    for release in upstream_releases:
-        if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
-            continue
-        tag = release.get("tag_name")
-        if not version_of(tag) or mirror_tag(tag) in known:
-            continue
-        candidates.append(release)
-    if not candidates:
+    published = [
+        release for release in upstream_releases
+        if isinstance(release, dict) and not release.get("draft")
+        and not release.get("prerelease") and version_of(release.get("tag_name"))
+    ]
+    if not published:
         return {}
-    newest = max(candidates, key=_sort_key)
+    newest = max(published, key=_sort_key)
     tag = newest["tag_name"]
+    if mirror_tag(tag) in known:
+        return {}
     return {
         "tag": tag,
         "version": version_of(tag),
