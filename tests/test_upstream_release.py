@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from packaging.macos.upstream_release import mirror_tag, pick, stamp_version, version_of
+from crit_launcher.updates.upstream_release import mirror_tag, pick, stamp_version, version_of
 
 
 class UpstreamReleaseTests(unittest.TestCase):

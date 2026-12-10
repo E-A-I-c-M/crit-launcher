@@ -34,7 +34,7 @@ jobs:
           set -euo pipefail
           gh api "repos/$UPSTREAM_REPO/releases?per_page=100" > upstream-releases.json
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > mirror-releases.json
-          python3 packaging/macos/upstream_release.py pick \
+          python3 crit_launcher/updates/upstream_release.py pick \
             --upstream upstream-releases.json --mirror mirror-releases.json > picked.json
           cat picked.json
           python3 - > "$GITHUB_OUTPUT" <<'PY'
